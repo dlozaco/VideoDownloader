@@ -154,8 +154,8 @@ async fn descargar_video_cmd(
     quality: String,
     video_path: String,
 ) -> Result<String, String> {
-    let extension = normalize_extension(&format)
-        .ok_or_else(|| "Format must be 'mp4' or 'mp3'".to_string())?;
+    let extension =
+        normalize_extension(&format).ok_or_else(|| "Format must be 'mp4' or 'mp3'".to_string())?;
     let selected_quality = normalize_quality(&quality)
         .ok_or_else(|| "Quality must be '1080', '720', or 'best'".to_string())?;
 
@@ -177,9 +177,9 @@ async fn descargar_video_cmd(
     let temp_dir = std::env::temp_dir().join("mi_app_downloader");
     std::fs::create_dir_all(&temp_dir)
         .map_err(|e| format!("Error creating temporal folder: {}", e))?;
-    
+
     let deno_exe_path = temp_dir.join("deno.exe");
-    
+
     if !deno_exe_path.exists() {
         std::fs::copy(&deno_path, &deno_exe_path)
             .map_err(|e| format!("Error copying deno.exe: {}", e))?;
