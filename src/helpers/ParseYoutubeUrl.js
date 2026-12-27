@@ -17,4 +17,19 @@ function getYoutubeEmbedUrl(url) {
     return "";
 }
 
-export { getYoutubeEmbedUrl };
+// Returns a full https link, or "" when the text is not a YouTube video link.
+function normalizeYoutubeUrl(text) {
+    const trimmed = text.trim();
+    if (!trimmed) return "";
+
+    const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+
+    try {
+        const { href } = new URL(withProtocol);
+        return getYoutubeEmbedUrl(href) ? href : "";
+    } catch {
+        return "";
+    }
+}
+
+export { getYoutubeEmbedUrl, normalizeYoutubeUrl };

@@ -1,22 +1,15 @@
-
-import { getYoutubeEmbedUrl } from "../helpers/ParseYoutubeUrl";
-
-export default function VideoPreview({ youtubeUrl }) {
-    const embedUrl = getYoutubeEmbedUrl(youtubeUrl);
-
-    if (!embedUrl) {
-        return <p className="preview-error">No existe video con esta URL.</p>;
-    }
-
+export default function VideoPreview({ embedUrl }) {
     return (
-        <div className="video-frame-wrapper">
-            <iframe
-                src={embedUrl}
-                title="Previsualizacion de video de YouTube"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                referrerPolicy="strict-origin-when-cross-origin"
-                allowFullScreen
-            />
+        <div className="screen">
+            {embedUrl && (
+                <iframe
+                    src={embedUrl}
+                    title="YouTube video preview"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    allowFullScreen
+                />
+            )}
         </div>
     );
 }
