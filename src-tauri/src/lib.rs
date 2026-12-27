@@ -1,10 +1,15 @@
-use std::path::PathBuf;
+mod download;
+
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use tauri::{path::BaseDirectory, Manager};
+use tauri::{ipc::Channel, path::BaseDirectory, Manager};
+
+use download::{Downloads, Outcome, Progress, PROGRESS_ARGS};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -40,8 +45,8 @@ fn build_mp4_format_selector(quality: &str) -> &'static str {
     }
 }
 
-fn build_output_template(extension: &str, quality: &str, video_path: &str) -> String {
-    let filename_pattern = if extension == "mp4" {
+fn build_output_template(extension: &str, quality: &str) -> String {
+    if extension == "mp4" {
         let suffix = match quality {
             "1080" => "_1080p",
             "720" => "_720p",
@@ -50,15 +55,17 @@ fn build_output_template(extension: &str, quality: &str, video_path: &str) -> St
         format!("%(title)s{}.%(ext)s", suffix)
     } else {
         "%(title)s.%(ext)s".to_string()
-    };
+    }
+}
 
-    if video_path.trim().is_empty() {
-        filename_pattern
-    } else {
-        PathBuf::from(video_path)
-            .join(filename_pattern)
-            .to_string_lossy()
-            .to_string()
+/// Deletes the folder with the unfinished files. Windows can keep them locked for a moment after
+/// yt-dlp is killed, so it tries a few times.
+fn remove_partial_files(dir: &Path) {
+    for _ in 0..10 {
+        if !dir.exists() || std::fs::remove_dir_all(dir).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -153,25 +160,49 @@ async fn descargar_video_cmd(
     format: String,
     quality: String,
     video_path: String,
-) -> Result<String, String> {
+    on_progress: Channel<Progress>,
+) -> Result<Outcome, String> {
+    // The download blocks its thread until it ends, so keep it away from the async workers.
+    tauri::async_runtime::spawn_blocking(move || {
+        download_video(&app, &url, &format, &quality, &video_path, on_progress)
+    })
+    .await
+    .map_err(|e| format!("The download stopped unexpectedly: {}", e))?
+}
+
+fn download_video(
+    app: &tauri::AppHandle,
+    url: &str,
+    format: &str,
+    quality: &str,
+    video_path: &str,
+    on_progress: Channel<Progress>,
+) -> Result<Outcome, String> {
+    let downloads = app.state::<Downloads>();
+    let active = downloads.begin()?;
+
     let extension =
-        normalize_extension(&format).ok_or_else(|| "Format must be 'mp4' or 'mp3'".to_string())?;
-    let selected_quality = normalize_quality(&quality)
+        normalize_extension(format).ok_or_else(|| "Format must be 'mp4' or 'mp3'".to_string())?;
+    let selected_quality = normalize_quality(quality)
         .ok_or_else(|| "Quality must be '1080', '720', or 'best'".to_string())?;
 
-    let yt_dlp_path = resolve_yt_dlp_path(&app)
+    let yt_dlp_path = resolve_yt_dlp_path(app)
         .ok_or_else(|| "yt-dlp sidecar not found in app resources".to_string())?;
-    let ffmpeg_path = resolve_ffmpeg_path(&app)
+    let ffmpeg_path = resolve_ffmpeg_path(app)
         .ok_or_else(|| "ffmpeg sidecar not found in app resources".to_string())?;
-    let deno_path = resolve_deno_path(&app)
+    let deno_path = resolve_deno_path(app)
         .ok_or_else(|| "deno sidecar not found in app resources.".to_string())?;
 
-    if !video_path.trim().is_empty() {
-        std::fs::create_dir_all(&video_path)
-            .map_err(|e| format!("Could not create output folder: {}", e))?;
+    if video_path.trim().is_empty() {
+        return Err("Choose a folder to save the download".to_string());
     }
+    std::fs::create_dir_all(video_path)
+        .map_err(|e| format!("Could not create output folder: {}", e))?;
 
-    let output_template = build_output_template(extension, selected_quality, &video_path);
+    // Unfinished files go to their own folder, so cancelling never leaves anything behind. It is
+    // inside the destination so that the finished file is moved within the same drive.
+    let partial_dir =
+        Path::new(video_path).join(format!(".videodownloader-{}", std::process::id()));
 
     // Temp folder
     let temp_dir = std::env::temp_dir().join("mi_app_downloader");
@@ -196,9 +227,13 @@ async fn descargar_video_cmd(
     command.env("PATH", new_path);
     command
         .arg("--no-playlist")
-        .arg("--newline")
+        .args(PROGRESS_ARGS)
+        .arg("-P")
+        .arg(format!("home:{}", video_path))
+        .arg("-P")
+        .arg(format!("temp:{}", partial_dir.display()))
         .arg("-o")
-        .arg(output_template)
+        .arg(build_output_template(extension, selected_quality))
         .arg("--ffmpeg-location")
         .arg(ffmpeg_path);
 
@@ -219,7 +254,7 @@ async fn descargar_video_cmd(
             .arg("mp4");
     }
 
-    command.arg(&url);
+    command.arg(url);
 
     #[cfg(windows)]
     {
@@ -227,25 +262,17 @@ async fn descargar_video_cmd(
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = command
-        .output()
-        .map_err(|e| format!("Error while executing yt-dlp: {}", e))?;
+    let result = active.run(&mut command, |progress| {
+        let _ = on_progress.send(progress);
+    });
+    remove_partial_files(&partial_dir);
+    result
+}
 
-    if output.status.success() {
-        Ok("Download completed".to_string())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("yt-dlp exited with status {} and no output", output.status)
-        };
-
-        Err(format!("Error in yt-dlp: {}", detail))
-    }
+#[tauri::command]
+async fn cancel_download(downloads: tauri::State<'_, Downloads>) -> Result<(), String> {
+    downloads.cancel();
+    Ok(())
 }
 
 #[tauri::command]
@@ -277,7 +304,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![descargar_video_cmd, open_folder])
+        .manage(Downloads::default())
+        .invoke_handler(tauri::generate_handler![
+            descargar_video_cmd,
+            cancel_download,
+            open_folder
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
