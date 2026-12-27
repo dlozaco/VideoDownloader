@@ -1,10 +1,11 @@
 import { useState } from "react";
 import "./App.css";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import FormatSelector from "./components/FormatSelector";
 import VideoPreview from "./components/VideoPreview";
 import DropMark from "./components/DropMark";
+import DownloadProgress from "./components/DownloadProgress";
 import { getYoutubeEmbedUrl, normalizeYoutubeUrl } from "./helpers/ParseYoutubeUrl";
 
 export default function MainScreen() {
@@ -13,10 +14,12 @@ export default function MainScreen() {
     const [downloadQuality, setDownloadQuality] = useState("1080");
     const [showLinkError, setShowLinkError] = useState(false);
 
-    // idle | downloading | done | error
+    // idle | downloading | done | cancelled | error
     const [status, setStatus] = useState("idle");
     const [errorMessage, setErrorMessage] = useState("");
     const [downloadFolder, setDownloadFolder] = useState("");
+    const [progress, setProgress] = useState(null);
+    const [isCancelling, setIsCancelling] = useState(false);
 
     const isDownloading = status === "downloading";
     const videoUrl = normalizeYoutubeUrl(youtubeUrl);
@@ -55,14 +58,26 @@ export default function MainScreen() {
             }
 
             setErrorMessage("");
+            setProgress(null);
+            setIsCancelling(false);
             setStatus("downloading");
 
-            await invoke("descargar_video_cmd", {
+            const onProgress = new Channel();
+            onProgress.onmessage = setProgress;
+
+            const outcome = await invoke("descargar_video_cmd", {
                 url: videoUrl,
                 format: downloadFormat,
                 quality: downloadQuality,
                 videoPath: selectedFolder,
+                onProgress,
             });
+
+            // Keep the link so the download can be started again.
+            if (outcome === "cancelled") {
+                setStatus("cancelled");
+                return;
+            }
 
             setDownloadFolder(selectedFolder);
             setYoutubeUrl("");
@@ -71,6 +86,16 @@ export default function MainScreen() {
             console.error("Error in the download:", error);
             setErrorMessage(String(error));
             setStatus("error");
+        }
+    };
+
+    const cancelDownload = async () => {
+        setIsCancelling(true);
+        try {
+            await invoke("cancel_download");
+        } catch (e) {
+            console.error("Failed to cancel the download:", e);
+            setIsCancelling(false);
         }
     };
 
@@ -123,13 +148,21 @@ export default function MainScreen() {
                         disabled={isDownloading}
                     />
 
-                    <button type="submit" className="download-button" disabled={isDownloading}>
-                        {isDownloading ? "Downloading…" : "Download"}
-                    </button>
+                    {isDownloading ? (
+                        <DownloadProgress
+                            progress={progress}
+                            isCancelling={isCancelling}
+                            onCancel={cancelDownload}
+                        />
+                    ) : (
+                        <button type="submit" className="download-button">
+                            Download
+                        </button>
+                    )}
                 </form>
 
                 <div className="outcome" role="status" aria-live="polite">
-                    {isDownloading && <p>Long videos can take a few minutes.</p>}
+                    {status === "cancelled" && <p>Download cancelled</p>}
 
                     {status === "done" && (
                         <>

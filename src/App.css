@@ -209,16 +209,69 @@ input {
   background: var(--ink);
 }
 
-.download-button:disabled {
+.download-button:focus-visible,
+.cancel-button:focus-visible,
+.text-button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* ---------- Progress: takes the place of the download button ---------- */
+
+.progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.4rem 0.6rem;
+}
+
+.progress-bar {
+  position: relative;
+  height: 3rem;
+  overflow: hidden;
+  border-radius: 10px;
   background: var(--mist-deep);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-bar span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.progress-bar .progress-fill {
+  background: var(--teal);
+  color: #ffffff;
+  transition: clip-path 0.2s linear;
+}
+
+.cancel-button {
+  height: 3rem;
+  padding: 0 1.1rem;
+  border: 0;
+  border-radius: 10px;
+  background: var(--mist);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cancel-button:hover:enabled {
+  background: var(--mist-deep);
+}
+
+.cancel-button:disabled {
   color: var(--ink-soft);
   cursor: default;
 }
 
-.download-button:focus-visible,
-.text-button:focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: 2px;
+/* Keeps its height while empty so nothing below it moves */
+.progress-details {
+  grid-column: 1 / -1;
+  min-height: 1.4em;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Outcome ---------- */
@@ -397,7 +450,8 @@ input {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .screen {
+  .screen,
+  .progress-bar .progress-fill {
     transition: none;
   }
 
