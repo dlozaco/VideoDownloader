@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -186,6 +187,15 @@ impl Downloads {
             }
         }
     }
+
+    /// Cancels and waits until the download has deleted its unfinished files.
+    pub fn cancel_and_wait(&self, timeout: Duration) {
+        self.cancel();
+        let start = Instant::now();
+        while self.lock().is_some() && start.elapsed() < timeout {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 pub struct ActiveDownload<'a>(&'a Downloads);
@@ -362,6 +372,26 @@ mod tests {
         downloads.cancel();
         let result = active.run(&mut Command::new("does-not-exist"), |_| {});
         assert_eq!(result, Ok(Outcome::Cancelled));
+    }
+
+    #[test]
+    fn closing_waits_for_the_download_to_clean_up() {
+        let downloads = Downloads::default();
+        let start = Instant::now();
+        downloads.cancel_and_wait(Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        std::thread::scope(|scope| {
+            let active = downloads.begin().unwrap();
+            scope.spawn(move || {
+                while !active.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            });
+            downloads.cancel_and_wait(Duration::from_secs(5));
+            assert!(downloads.begin().is_ok());
+        });
     }
 
     #[cfg(windows)]

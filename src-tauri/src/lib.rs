@@ -8,7 +8,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use tauri::{ipc::Channel, path::BaseDirectory, Manager};
+use tauri::{ipc::Channel, path::BaseDirectory, Manager, RunEvent};
 
 use download::{ActiveDownload, Downloads, Outcome, Progress, PROGRESS_ARGS};
 use updater::Updater;
@@ -354,6 +354,12 @@ pub fn run() {
             cancel_download,
             open_folder
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<Downloads>()
+                    .cancel_and_wait(Duration::from_secs(5));
+            }
+        });
 }
