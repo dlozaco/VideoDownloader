@@ -1,4 +1,5 @@
 mod download;
+mod updater;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,7 +10,8 @@ use std::os::windows::process::CommandExt;
 
 use tauri::{ipc::Channel, path::BaseDirectory, Manager};
 
-use download::{Downloads, Outcome, Progress, PROGRESS_ARGS};
+use download::{ActiveDownload, Downloads, Outcome, Progress, PROGRESS_ARGS};
+use updater::Updater;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -153,6 +155,59 @@ fn resolve_deno_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     None
 }
 
+/// Where the updated yt-dlp is kept.
+fn yt_dlp_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("bin"))
+        .map_err(|e| format!("App data folder not found: {}", e))
+}
+
+/// Updates yt-dlp on its own thread. Failing is not a problem: the current version is still there.
+fn update_yt_dlp(app: &tauri::AppHandle) -> std::thread::JoinHandle<()> {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let result = resolve_yt_dlp_path(&app)
+            .ok_or_else(|| "yt-dlp sidecar not found in app resources".to_string())
+            .and_then(|bundled| app.state::<Updater>().update(&bundled, &yt_dlp_dir(&app)?));
+        if let Err(e) = result {
+            eprintln!("yt-dlp was not updated: {}", e);
+        }
+    })
+}
+
+/// Runs the download and, if it fails, tries once more when there is a newer yt-dlp.
+fn run_with_updates(
+    app: &tauri::AppHandle,
+    active: &ActiveDownload,
+    download: impl Fn() -> Result<Outcome, String>,
+) -> Result<Outcome, String> {
+    let updater = app.state::<Updater>();
+
+    let in_use = updater.hold();
+    let version_used = *in_use;
+    let result = download();
+    drop(in_use);
+
+    if result.is_ok() {
+        return result;
+    }
+
+    let update = update_yt_dlp(app);
+    while !update.is_finished() {
+        if active.is_cancelled() {
+            return Ok(Outcome::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let in_use = updater.hold();
+    if *in_use == version_used {
+        return result;
+    }
+    download()
+}
+
 #[tauri::command]
 async fn descargar_video_cmd(
     app: tauri::AppHandle,
@@ -186,8 +241,9 @@ fn download_video(
     let selected_quality = normalize_quality(quality)
         .ok_or_else(|| "Quality must be '1080', '720', or 'best'".to_string())?;
 
-    let yt_dlp_path = resolve_yt_dlp_path(app)
+    let bundled_yt_dlp = resolve_yt_dlp_path(app)
         .ok_or_else(|| "yt-dlp sidecar not found in app resources".to_string())?;
+    let yt_dlp_dir = yt_dlp_dir(app)?;
     let ffmpeg_path = resolve_ffmpeg_path(app)
         .ok_or_else(|| "ffmpeg sidecar not found in app resources".to_string())?;
     let deno_path = resolve_deno_path(app)
@@ -223,50 +279,52 @@ fn download_video(
     }
     let new_path = std::env::join_paths(paths).unwrap_or_default();
 
-    let mut command = Command::new(yt_dlp_path);
-    command.env("PATH", new_path);
-    command
-        .arg("--no-playlist")
-        .args(PROGRESS_ARGS)
-        .arg("-P")
-        .arg(format!("home:{}", video_path))
-        .arg("-P")
-        .arg(format!("temp:{}", partial_dir.display()))
-        .arg("-o")
-        .arg(build_output_template(extension, selected_quality))
-        .arg("--ffmpeg-location")
-        .arg(ffmpeg_path);
-
-    if extension == "mp3" {
+    run_with_updates(app, &active, || {
+        let mut command = Command::new(updater::current_path(&bundled_yt_dlp, &yt_dlp_dir));
+        command.env("PATH", &new_path);
         command
-            .arg("-f")
-            .arg("bestaudio/best")
-            .arg("-x")
-            .arg("--audio-format")
-            .arg("mp3")
-            .arg("--audio-quality")
-            .arg("192K");
-    } else {
-        command
-            .arg("-f")
-            .arg(build_mp4_format_selector(selected_quality))
-            .arg("--merge-output-format")
-            .arg("mp4");
-    }
+            .arg("--no-playlist")
+            .args(PROGRESS_ARGS)
+            .arg("-P")
+            .arg(format!("home:{}", video_path))
+            .arg("-P")
+            .arg(format!("temp:{}", partial_dir.display()))
+            .arg("-o")
+            .arg(build_output_template(extension, selected_quality))
+            .arg("--ffmpeg-location")
+            .arg(&ffmpeg_path);
 
-    command.arg(url);
+        if extension == "mp3" {
+            command
+                .arg("-f")
+                .arg("bestaudio/best")
+                .arg("-x")
+                .arg("--audio-format")
+                .arg("mp3")
+                .arg("--audio-quality")
+                .arg("192K");
+        } else {
+            command
+                .arg("-f")
+                .arg(build_mp4_format_selector(selected_quality))
+                .arg("--merge-output-format")
+                .arg("mp4");
+        }
 
-    #[cfg(windows)]
-    {
-        // Prevent opening a visible console window in packaged app.
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+        command.arg(url);
 
-    let result = active.run(&mut command, |progress| {
-        let _ = on_progress.send(progress);
-    });
-    remove_partial_files(&partial_dir);
-    result
+        #[cfg(windows)]
+        {
+            // Prevent opening a visible console window in packaged app.
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let result = active.run(&mut command, |progress| {
+            let _ = on_progress.send(progress);
+        });
+        remove_partial_files(&partial_dir);
+        result
+    })
 }
 
 #[tauri::command]
@@ -305,6 +363,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Downloads::default())
+        .manage(Updater::default())
+        .setup(|app| {
+            update_yt_dlp(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             descargar_video_cmd,
             cancel_download,

@@ -197,7 +197,7 @@ impl Drop for ActiveDownload<'_> {
 }
 
 impl ActiveDownload<'_> {
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.0.lock().as_ref().is_some_and(|a| a.cancelled)
     }
 
