@@ -33,17 +33,14 @@ fn normalize_quality(quality: &str) -> Option<&str> {
     }
 }
 
+/// Resolution comes first: MP4 is only preferred between formats that look the same.
+const MP4_FORMAT_SORT: &str = "res,fps,ext";
+
 fn build_mp4_format_selector(quality: &str) -> &'static str {
     match quality {
-        "1080" => {
-            "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
-        }
-        "720" => {
-            "bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
-        }
-        _ => {
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-        }
+        "1080" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+        "720" => "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+        _ => "bestvideo+bestaudio/best",
     }
 }
 
@@ -307,6 +304,8 @@ fn download_video(
             command
                 .arg("-f")
                 .arg(build_mp4_format_selector(selected_quality))
+                .arg("-S")
+                .arg(MP4_FORMAT_SORT)
                 .arg("--merge-output-format")
                 .arg("mp4");
         }
