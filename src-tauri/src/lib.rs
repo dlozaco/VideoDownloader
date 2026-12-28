@@ -8,7 +8,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use tauri::{ipc::Channel, path::BaseDirectory, Manager};
+use tauri::{ipc::Channel, path::BaseDirectory, Manager, RunEvent};
 
 use download::{ActiveDownload, Downloads, Outcome, Progress, PROGRESS_ARGS};
 use updater::Updater;
@@ -33,17 +33,14 @@ fn normalize_quality(quality: &str) -> Option<&str> {
     }
 }
 
+/// Resolution comes first: MP4 is only preferred between formats that look the same.
+const MP4_FORMAT_SORT: &str = "res,fps,ext";
+
 fn build_mp4_format_selector(quality: &str) -> &'static str {
     match quality {
-        "1080" => {
-            "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
-        }
-        "720" => {
-            "bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
-        }
-        _ => {
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-        }
+        "1080" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+        "720" => "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+        _ => "bestvideo+bestaudio/best",
     }
 }
 
@@ -260,28 +257,8 @@ fn download_video(
     let partial_dir =
         Path::new(video_path).join(format!(".videodownloader-{}", std::process::id()));
 
-    // Temp folder
-    let temp_dir = std::env::temp_dir().join("mi_app_downloader");
-    std::fs::create_dir_all(&temp_dir)
-        .map_err(|e| format!("Error creating temporal folder: {}", e))?;
-
-    let deno_exe_path = temp_dir.join("deno.exe");
-
-    if !deno_exe_path.exists() {
-        std::fs::copy(&deno_path, &deno_exe_path)
-            .map_err(|e| format!("Error copying deno.exe: {}", e))?;
-    }
-
-    // Prepare PATH
-    let mut paths = vec![temp_dir.clone()];
-    if let Some(current_path) = std::env::var_os("PATH") {
-        paths.extend(std::env::split_paths(&current_path));
-    }
-    let new_path = std::env::join_paths(paths).unwrap_or_default();
-
     run_with_updates(app, &active, || {
         let mut command = Command::new(updater::current_path(&bundled_yt_dlp, &yt_dlp_dir));
-        command.env("PATH", &new_path);
         command
             .arg("--no-playlist")
             .args(PROGRESS_ARGS)
@@ -292,7 +269,9 @@ fn download_video(
             .arg("-o")
             .arg(build_output_template(extension, selected_quality))
             .arg("--ffmpeg-location")
-            .arg(&ffmpeg_path);
+            .arg(&ffmpeg_path)
+            .arg("--js-runtimes")
+            .arg(format!("deno:{}", deno_path.display()));
 
         if extension == "mp3" {
             command
@@ -307,6 +286,8 @@ fn download_video(
             command
                 .arg("-f")
                 .arg(build_mp4_format_selector(selected_quality))
+                .arg("-S")
+                .arg(MP4_FORMAT_SORT)
                 .arg("--merge-output-format")
                 .arg("mp4");
         }
@@ -373,6 +354,12 @@ pub fn run() {
             cancel_download,
             open_folder
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<Downloads>()
+                    .cancel_and_wait(Duration::from_secs(5));
+            }
+        });
 }

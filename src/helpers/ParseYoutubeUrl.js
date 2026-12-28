@@ -1,20 +1,27 @@
 
+const VIDEO_ID = /^[a-zA-Z0-9_-]{11}$/;
+const YOUTUBE_HOST = /^(?:(?:www|m|music)\.)?youtube(?:-nocookie)?\.com$/;
+const VIDEO_PATH = /^\/(?:shorts|live|embed|v)\/([^/]+)/;
+
+// Returns the id of the video, or "" when the link does not lead to one.
+function getVideoId(url) {
+    const { hostname, pathname, searchParams } = new URL(url);
+
+    let id;
+    if (/^(?:www\.)?youtu\.be$/.test(hostname)) {
+        id = pathname.split("/")[1];
+    } else if (YOUTUBE_HOST.test(hostname)) {
+        id = pathname.match(VIDEO_PATH)?.[1] ?? searchParams.get("v");
+    }
+
+    return VIDEO_ID.test(id) ? id : "";
+}
+
 function getYoutubeEmbedUrl(url) {
     if (!url) return "";
 
-    const patterns = [
-        /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/,
-        /youtube\.com\/embed\/([a-zA-Z0-9_-]{11})/
-    ];
-
-    for (const pattern of patterns) {
-        const match = url.match(pattern);
-        if (match?.[1]) {
-            return `https://www.youtube.com/embed/${match[1]}?vq=hd1080`;
-        }
-    }
-
-    return "";
+    const id = getVideoId(url);
+    return id ? `https://www.youtube.com/embed/${id}?vq=hd1080` : "";
 }
 
 // Returns a full https link, or "" when the text is not a YouTube video link.
